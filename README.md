@@ -26,7 +26,18 @@ Welcome! This is the one place for event information and laptop setup. The chall
 
 Please finish this **at least two days before the event**.
 
-### 1. Follow the page for your track
+### 1. Get this repo
+
+With Git installed:
+
+```bash
+git clone https://github.com/DBS-Hackathon-2027/candidate-info.git
+cd candidate-info
+```
+
+No Git yet? Read the page for your track first; it starts with the tools.
+
+### 2. Follow the page for your track
 
 | Track | You need | Guide |
 |---|---|---|
@@ -36,7 +47,7 @@ Please finish this **at least two days before the event**.
 
 Docker is optional. You do not need to install Maven, React, Angular or Spring Boot; the sample projects download them.
 
-### 2. Run the health check
+### 3. Run the health check
 
 ```bash
 node check.mjs frontend --ui react      # or: --ui angular
@@ -53,7 +64,7 @@ It builds small blank projects to prove that your tools work, and downloads comm
 
 `health-report.txt` contains only tool versions, your system type and the results.
 
-### 3. Check these yourself
+### 4. Check these yourself
 
 - You can `git push` to one of your own GitHub repos from this laptop.
 - Your AI tool is signed in and has enough quota for 2.5 hours.

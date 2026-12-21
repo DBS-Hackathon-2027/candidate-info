@@ -30,11 +30,20 @@ node -v        # v24.15 or later
 npm -v
 ```
 
+**Windows:** if PowerShell says that running scripts is disabled, use `npm.cmd` instead of `npm`, or use Command Prompt.
+
 Set your Git name and email if you have not done so:
 
 ```bash
 git config --global user.name "Your Name"
 git config --global user.email "you@example.com"
+```
+
+If you have not downloaded this repo yet:
+
+```bash
+git clone https://github.com/DBS-Hackathon-2027/candidate-info.git
+cd candidate-info
 ```
 
 ## 2. Run the health check
