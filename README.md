@@ -19,9 +19,10 @@ Welcome! This is the one place for event information and laptop setup. The chall
 
 1. Before 09:30: arrive, connect to the Wi-Fi and sign in to GitHub.
 2. 09:30: GitHub sends you an invitation to your own private repo. Accept it at [github.com/notifications](https://github.com/notifications) or from the email, then clone the repo. The challenge is in its README.
-3. Commit and push as you work.
-4. Before your final push: export your AI session records into `sessions/` and commit them with your work, see [Share how you worked with AI](#share-how-you-worked-with-ai).
-5. 12:00: your repo becomes read-only. **Only work you have pushed by then counts.**
+3. Copy your saved `health-report.txt` into the root of your repo and push it as the first commit on `main`.
+4. Commit and push as you work.
+5. Before your final push: export your AI session records into `sessions/` and commit them with your work, see [Share how you worked with AI](#share-how-you-worked-with-ai).
+6. 12:00: your repo becomes read-only. **Only work you have pushed by then counts.**
 
 ## Share how you worked with AI
 
@@ -103,7 +104,7 @@ It builds small blank projects to prove that your tools work, and downloads comm
 
 | Result | What to do |
 |---|---|
-| **READY** | Reply to your invitation email and attach `health-report.txt` |
+| **READY** | Reply to your invitation email and attach `health-report.txt`. Keep `health-report.txt` on this laptop—you will copy it into your challenge repo and push it as the first commit on `main` on event day |
 | **NOT READY** | Follow the `Fix:` lines and run it again. Still stuck? Send us `health-report.txt` and we will help **before** the event |
 
 `health-report.txt` contains only tool versions, your system type and the results.
@@ -114,6 +115,7 @@ It builds small blank projects to prove that your tools work, and downloads comm
 - Your AI tool is signed in and has enough quota for 2.5 hours.
 - The session export works with your AI tool: try it once in any project and look for `VALID` ([Share how you worked with AI](#share-how-you-worked-with-ai)).
 - On a company laptop: you may install software, and the VPN or proxy does not block GitHub, npm or Maven.
+- Your `READY` `health-report.txt` is saved on this laptop so you can push it as the first commit on `main` on event day.
 - Bring your charger and your two-factor device.
 
 On the day you may use the projects in `samples/` as a blank starting point.
