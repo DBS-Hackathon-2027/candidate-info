@@ -33,26 +33,18 @@ AI tools are welcome here, and we are genuinely interested in how you work with 
 - You do not need polished prompts. Dead ends, restarts and basic questions are a normal part of real work, ours included, and they do not count against you.
 - Because we want to see the real process, please leave the conversation as it happened. There is no need to tidy it or trim it.
 
-**Three steps**, from the root of your challenge repo:
+**One step.** Open your AI tool in your challenge repo and call the `session-export` skill. It is already in the repo. There is nothing to install, prepare or fill in.
 
-1. Ask your AI tool: *"Follow `<path to candidate-info>/skills/session-export/SKILL.md` and export the sessions of this project."* Or run it yourself:
-   ```bash
-   node <path to candidate-info>/skills/session-export/session-export.mjs export --project .
-   node <path to candidate-info>/skills/session-export/session-export.mjs validate sessions
-   ```
-   Claude Code, Codex (CLI and desktop app), Cursor and Antigravity sessions are picked up automatically, so the two lines above are all you need.
+| Tool | Type this |
+|---|---|
+| Claude Code, Cursor, Antigravity | `/session-export` |
+| Codex (CLI and desktop app) | `$session-export` |
+| OpenCode | `@session-export` |
+| Any other tool | "Use the session-export skill in `.agents/skills`" |
 
-   Using something else? Save the conversation with your tool's own export, then add it with `--from`. For example, with OpenCode:
-   ```bash
-   opencode session list                          # find the sessions of this challenge
-   opencode export ses_abc123 > ../opencode-1.json
-   node <path to candidate-info>/skills/session-export/session-export.mjs export --project . --from ../opencode-1.json
-   ```
-   Repeat `--from` for each session. A web chat works the same way: save or copy the whole conversation into a file and pass that file.
+If your tool asks whether it may run the script, allow it. When it reports `VALID`, commit and push the `sessions/` folder together with your work.
 
-   A tool we have not listed? Let your AI handle it: ask it to follow [SKILL.md](skills/session-export/SKILL.md). It will find your tool's session file and write a small converter that copies the conversation into our format. The export then tells you how much of the text matches the original, and you are done when it says everything matches.
-2. Look for `VALID` on the last line.
-3. Commit and push the `sessions/` folder together with your work.
+Did you use several AI tools? The first five are collected in one go, whichever one you call it from. For any other tool, call the skill once inside that tool as well. For a web chat, your AI will ask you to save the conversation as a file.
 
 **What ends up in your repo**
 
@@ -67,12 +59,12 @@ Please push both: the manifest and the session files it lists.
 
 - **Export once more right before your final push.** Anything said after an export is not in it, and it would be a pity to miss your last stretch of work.
 - **Include every tool and every conversation you used**, also the ones you ended up not following. They help us understand your choices.
-- **Need an update? Run the export again** rather than editing the files in `sessions/`. It replaces the previous output, and the files stay consistent with each other.
-- **A key, token or password slipped into a conversation?** List it with `--redact-file` (see SKILL.md) and the export masks it for you.
+- **Need an update? Run the export again** rather than editing the files in `sessions/`. It brings every session up to date and keeps the ones you exported from other tools.
+- **A key, token or password slipped into a conversation?** Common key and token formats are masked automatically. For anything else, tell your AI what to mask when you call the skill.
 - **Keep the original session logs on your laptop until your interview.** We may look back at them together.
-- **Something cannot be exported?** That is fine. Say what is missing with `--note`, or reply to your invitation email before the event and we will help.
+- **Something cannot be exported?** That is fine. Tell your AI what is missing so it is noted in the export, or reply to your invitation email before the event and we will help.
 
-We suggest a trial run before the event, in any project where you have used your AI tool, so there are no surprises on the day.
+We suggest a trial run before the event: open your AI tool in this `candidate-info` folder, ask it anything, then call the skill. It is included here too.
 
 ## Prepare your laptop
 

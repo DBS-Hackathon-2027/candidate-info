@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 
 const FORMAT = 'hackathon-session/1';
 const ROLES = ['user', 'assistant', 'tool', 'system', 'unknown'];
@@ -150,6 +150,9 @@ function autoRanges(text) {
 }
 const typedText = (e) => { let t = '', at = 0; for (const [s, x] of e.auto ?? []) { t += e.text.slice(at, s); at = x; } return t + e.text.slice(at); };
 
+// Secrets with a well-known form are masked without being asked: this output goes into a git repo.
+const KNOWN_SECRETS = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|\b(?:sk-(?=[\w-]*\d)[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{50,}|glpat-[\w-]{20,}|xox[abprs]-[\w-]{10,}|npm_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|AIza[\w-]{35})/g;
+
 // ---------- one raw file -> one session ----------
 
 function parseRaw(buf, name) {
@@ -208,6 +211,7 @@ function buildSession(buf, name, opt) {
       const parts = e.text.split(s);
       if (parts.length > 1) { redactions += parts.length - 1; e.text = parts.join('[REDACTED]'); }
     }
+    e.text = e.text.replace(KNOWN_SECRETS, () => { redactions++; return '[REDACTED]'; });
     // only tool input/output may be cut; what the candidate and the model said is always kept whole
     if ((e.kind === 'tool_call' || e.kind === 'tool_result') && e.text.length > opt.maxToolChars) {
       e.truncated = { chars: e.text.length, sha256: sha(e.text) };
@@ -237,6 +241,8 @@ function buildSession(buf, name, opt) {
     meta: {
       tool: adapter === 'generic-json' || adapter === 'document' || adapter === 'custom' ? (opt.tool ?? 'unknown') : adapter,
       adapter, fidelity: FIDELITY[adapter], session_id: sid,
+      // the same log gives the same source_id on every run, so a new export replaces the right earlier one
+      source_id: sha(adapter === 'opencode' ? 'opencode:' + sid : norm(name)).slice(0, 16),
       raw_name: path.basename(name), raw_bytes: buf.length, raw_sha256: sha(buf),
       events: events.length, counts, skipped,
       models: [...new Set(events.map((e) => e.model).filter(Boolean))],
@@ -248,6 +254,8 @@ function buildSession(buf, name, opt) {
 }
 
 // ---------- finding the sessions that belong to a project ----------
+
+const AUTO_TOOLS = 'Claude Code, Codex, Cursor, Antigravity, OpenCode';
 
 const norm = (p) => { const r = path.resolve(p).replace(/\\/g, '/'); return process.platform === 'win32' ? r.toLowerCase() : r; };
 const walkAll = (d) => !fs.existsSync(d) ? [] : fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -288,6 +296,34 @@ function discover(project) {
   return [...[...ccDirs.flatMap(walk), ...walk(cx), ...walk(path.join(path.dirname(cx), 'archived_sessions'))].filter(inProject), ...ag, ...cuFiles];
 }
 
+// OpenCode keeps its sessions in a database, so its own CLI is asked for them. Returns the exported files.
+function discoverOpencode(project, tmp) {
+  const data = path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share'), 'opencode');
+  if (!fs.existsSync(data)) return [];
+  // written to a file, not a pipe: OpenCode can exit before a pipe is drained. It runs through the shell because npm installs it as opencode.cmd on Windows; every argument is a constant or a checked id.
+  const oc = (file, ...argv) => {
+    const fd = fs.openSync(file, 'w');
+    try { execSync(['opencode', ...argv].join(' '), { cwd: project, stdio: ['ignore', fd, 'ignore'], timeout: 120000 }); } finally { fs.closeSync(fd); }
+    return fs.readFileSync(file, 'utf8');
+  };
+  const root = norm(project), files = [], seen = new Set();
+  try {
+    const todo = JSON.parse(oc(path.join(tmp, 'list.json'), 'session', 'list', '--format', 'json') || '[]')
+      .filter((s) => !s.directory || norm(s.directory) === root || norm(s.directory).startsWith(root + '/')).map((s) => s.id);
+    while (todo.length) {
+      const id = todo.pop();
+      if (!/^ses_\w+$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      const f = path.join(tmp, id + '.json');
+      const j = JSON.parse(oc(f, 'export', id));
+      files.push(f);
+      // sub-agent sessions are not in the list; the tool call that started one names it
+      for (const m of j.messages ?? []) for (const p of m.parts ?? []) if (p.state?.metadata?.sessionId) todo.push(String(p.state.metadata.sessionId));
+    }
+  } catch (e) { console.log(`WARNING OpenCode is on this computer but its sessions could not be read (${String(e.message).split('\n')[0]}). If it was used here, see "OpenCode" in SKILL.md.`); }
+  return files;
+}
+
 // ---------- commands ----------
 
 function args(argv) {
@@ -305,38 +341,63 @@ function args(argv) {
 const readSecrets = (f) => !f ? [] : fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => l.length >= 4);
 const readOpt = (a, maxToolChars) => ({ secrets: readSecrets(a['redact-file']), maxToolChars, tool: a.tool, via: a.via ? path.resolve(a.via) : undefined });
 
+const gitRoot = (d) => { try { return path.resolve(execFileSync('git', ['-C', d, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return path.resolve(d); } };
+// Read on every run when it exists, so a run without arguments masks the same strings again.
+const DEFAULT_SECRETS = path.join(os.homedir(), '.session-export-redact.txt');
+
 function cmdExport(a) {
-  const out = path.resolve(a.out ?? 'sessions');
+  const project = a.project === 'none' ? null : a.project ? path.resolve(a.project) : gitRoot('.');
+  // a home folder or a drive root would pull in every private conversation on the computer
+  if (project && (norm(os.homedir()) + '/').startsWith(norm(project).replace(/\/?$/, '/'))) die(`${project} is not a project folder. Run this inside the answer repo.`);
+  const out = path.resolve(a.out ?? path.join(project ?? '.', 'sessions'));
+  if (!a['redact-file'] && fs.existsSync(DEFAULT_SECRETS)) a['redact-file'] = DEFAULT_SECRETS;
+  const old = fs.existsSync(path.join(out, 'manifest.json')) ? loadManifest(out) : { sessions: [] };
+  if (old.options?.redact_file && !a['redact-file']) die(`the last export masked secrets from a list. Pass that list again with --redact-file, or save it as ${DEFAULT_SECRETS}.`);
+
   const manual = new Set(a.from.flatMap((f) => fs.statSync(f).isDirectory() ? walk(f) : [f]).map((f) => path.resolve(f)));
-  const files = [...(a.project ? discover(a.project) : []).map((f) => path.resolve(f)), ...manual];
-  const uniq = [...new Set(files)].filter((f) => !norm(f).startsWith(norm(out) + '/'));
-  if (!uniq.length) die('no session files found. Pass the log or export files with --from <file>.');
   const opt = readOpt(a, Number(a['max-tool-chars'] ?? 4000));
-  // --via applies to the --from files only; logs the script knows are always read by its own mapping
-  const built = uniq.map((f) => buildSession(readRaw(f), f, manual.has(f) ? opt : { ...opt, via: undefined }))
-    .sort((x, y) => String(x.meta.first_ts ?? '~').localeCompare(String(y.meta.first_ts ?? '~')) || x.meta.raw_sha256.localeCompare(y.meta.raw_sha256));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-export-'));
+  let built;
+  try {
+    const files = [...(project ? [...discover(project), ...discoverOpencode(project, tmp)] : []).map((f) => path.resolve(f)), ...manual];
+    const uniq = [...new Set(files)].filter((f) => !norm(f).startsWith(norm(out) + '/'));
+    // --via applies to the --from files only; logs the script knows are always read by its own mapping
+    built = uniq.map((f) => buildSession(readRaw(f), f, manual.has(f) ? opt : { ...opt, via: undefined }));
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  built = built.filter((s, i) => built.findIndex((x) => x.meta.source_id === s.meta.source_id) === i);
+
+  // A session this run did not find again (another tool's, added earlier with --from) stays, so no run loses one.
+  const read = (n) => { const f = path.join(out, path.basename(String(n))); return fs.existsSync(f) ? readLf(f).toString('utf8') : null; };
+  const kept = (old.sessions ?? []).filter((s) => !built.some((n) => n.meta.source_id === s.source_id)).map((s) => ({ meta: s, body: read(s.file), conv: s.converter && read(s.converter.file), kept: true }));
+  for (const k of kept) if (opt.secrets.some((x) => k.body?.includes(JSON.stringify(x).slice(1, -1)))) die(`${k.meta.file} was kept from an earlier export and contains a listed secret. Pass its original file again with --from.`);
+  const all = [...built, ...kept];
+  if (!all.length) die(`no session files found for ${project ?? 'the given files'}. If you, the AI running this, are not one of ${AUTO_TOOLS}, follow "A tool the script does not know" in SKILL.md.`);
+  all.sort((x, y) => String(x.meta.first_ts ?? '~').localeCompare(String(y.meta.first_ts ?? '~')) || x.meta.raw_sha256.localeCompare(y.meta.raw_sha256));
 
   fs.mkdirSync(out, { recursive: true });
-  const mf = path.join(out, 'manifest.json');
-  if (fs.existsSync(mf)) for (const s of JSON.parse(fs.readFileSync(mf, 'utf8')).sessions ?? []) for (const f of [s.file, s.converter?.file]) if (f) fs.rmSync(path.join(out, path.basename(f)), { force: true });
-  const sessions = built.map(({ body, meta }, i) => {
+  for (const s of old.sessions ?? []) for (const f of [s.file, s.converter?.file]) if (f) fs.rmSync(path.join(out, path.basename(f)), { force: true });
+  const sessions = all.map(({ body, meta, conv, kept: k }, i) => {
     const file = `${String(i + 1).padStart(2, '0')}-${meta.adapter}-${meta.session_id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}.jsonl`;
-    fs.writeFileSync(path.join(out, file), body);
-    if (meta.converter) { meta.converter.file = `converter-${meta.converter.sha256.slice(0, 8)}${path.extname(meta.converter.name)}`; fs.copyFileSync(opt.via, path.join(out, meta.converter.file)); }
-    return { file, ...meta };
+    if (body !== null) fs.writeFileSync(path.join(out, file), body);
+    if (meta.converter) {
+      if (!k) { meta.converter.file = `converter-${meta.converter.sha256.slice(0, 8)}${path.extname(meta.converter.name)}`; conv = fs.readFileSync(opt.via); }
+      if (conv != null) fs.writeFileSync(path.join(out, path.basename(meta.converter.file)), conv);
+    }
+    return { ...meta, file };
   });
-  fs.writeFileSync(mf, JSON.stringify({
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({
     format: FORMAT, exported_at: new Date().toISOString(),
-    discovery: a.project ? (a.from.length ? 'project+manual' : 'project') : 'manual',
-    options: { max_tool_chars: opt.maxToolChars }, note: a.note ?? '', sessions,
+    discovery: project ? (manual.size || kept.length ? 'project+manual' : 'project') : 'manual',
+    options: { max_tool_chars: opt.maxToolChars, ...(a['redact-file'] ? { redact_file: true } : {}) }, note: a.note ?? old.note ?? '', sessions,
   }, null, 2) + '\n');
 
-  for (const s of sessions) {
-    console.log(`${s.file}  ${s.fidelity}  events=${s.events}  user-messages=${s.counts['user:message'] ?? 0} (typed=${s.typed_user_messages})  truncated=${s.truncated}  redactions=${s.redactions}`);
+  sessions.forEach((s, i) => {
+    console.log(`${s.file}  ${s.fidelity}  events=${s.events}  user-messages=${s.counts['user:message'] ?? 0} (typed=${s.typed_user_messages})  truncated=${s.truncated}  redactions=${s.redactions}${all[i].kept ? '  (kept from an earlier export)' : ''}`);
     if (s.verbatim) console.log(`  VERBATIM ${s.verbatim.found}/${s.verbatim.checked} texts found character for character in ${s.raw_name}${s.verbatim.found < s.verbatim.checked ? '  <-- the converter changed or invented text; fix the converter, do not edit the output' : ''}`);
-    if (s.fidelity !== 'native-log') console.log(`  NOTE: ${s.raw_name} was read as ${s.adapter}; reviewers will treat it as lower fidelity than a native log.`);
-  }
+  });
+  if (project) console.log(`Searched for ${AUTO_TOOLS} in ${project}. Any other tool has to be added with --from.`);
   console.log(`Wrote ${sessions.length} session(s) to ${out}. Do not edit these files by hand; re-run export instead.`);
+  cmdValidate({ _: [out] });
 }
 
 function loadManifest(dir) {
@@ -468,7 +529,7 @@ function cmdSelftest() {
   const sec = w('secrets.txt', 'sk-SECRET1234\n');
   const out = path.join(tmp, 'sessions');
   const quiet = (f) => { const l = console.log; console.log = () => {}; try { f(); } finally { console.log = l; } };
-  quiet(() => cmdExport({ _: [], from: [cc, cx, gj, md, ag, cu, oc], raw: [], out, 'redact-file': sec, 'max-tool-chars': '20' }));
+  quiet(() => cmdExport({ _: [], project: 'none', from: [cc, cx, gj, md, ag, cu, oc], raw: [], out, 'redact-file': sec, 'max-tool-chars': '20' }));
   const m = loadManifest(out);
   const ev = (i) => fs.readFileSync(path.join(out, m.sessions[i].file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const by = (ad) => m.sessions.findIndex((s) => s.adapter === ad);
@@ -488,9 +549,18 @@ function cmdSelftest() {
     assert(buildSession(readRaw(zf), zf, { secrets: [], maxToolChars: 20 }).meta.raw_sha256 === m.sessions[by('codex')].raw_sha256 && cwdOf(zf) === tmp, 'compressed codex archive reads the same');
   }
   const o2 = path.join(tmp, 's2');
-  quiet(() => cmdExport({ _: [], from: [rawX], raw: [], out: o2, via: conv, tool: 'tool-x' }));
+  quiet(() => cmdExport({ _: [], project: 'none', from: [rawX], raw: [], out: o2, via: conv, tool: 'tool-x' }));
   const m2 = loadManifest(o2).sessions[0];
   assert(m2.fidelity === 'converted' && m2.tool === 'tool-x' && m2.verbatim.checked === 2 && m2.verbatim.found === 1 && fs.existsSync(path.join(o2, m2.converter.file)), 'converter route: copied text is found, altered text is counted');
+  // a later run keeps what it does not find again, keeps the note, and replaces a log that grew
+  const o3 = path.join(tmp, 's3'), grow = w('grow.jsonl', J({ role: 'user', content: 'one' })), key = 'ghp_' + 'a1'.repeat(18);
+  quiet(() => cmdExport({ _: [], project: 'none', from: [rawX], raw: [], out: o3, via: conv, tool: 'tool-x', note: 'gap' }));
+  quiet(() => cmdExport({ _: [], project: 'none', from: [grow], raw: [], out: o3 }));
+  fs.appendFileSync(grow, J({ role: 'user', content: 'two ' + key }));
+  quiet(() => cmdExport({ _: [], project: 'none', from: [grow], raw: [], out: o3 }));
+  const m3 = loadManifest(o3), g3 = m3.sessions.find((s) => s.adapter === 'generic-json');
+  assert(m3.sessions.length === 2 && m3.note === 'gap' && g3.events === 2 && fs.existsSync(path.join(o3, m3.sessions.find((s) => s.converter).converter.file)) && process.exitCode === 0, 'earlier sessions are kept, grown ones replaced');
+  assert(g3.redactions === 1 && !fs.readFileSync(path.join(o3, g3.file), 'utf8').includes(key), 'known secret forms are masked without a list');
   const g = ev(by('generic-json'));
   assert(g[0].role === 'user' && g[0].text === 'start' && g[1].kind === 'tool_call', 'generic mapping');
   const g2 = ev(by('antigravity'));
@@ -523,16 +593,19 @@ function cmdSelftest() {
   console.log('SELFTEST OK');
 }
 
-const [cmd, ...rest] = process.argv.slice(2);
+// No command means export: `node session-export.mjs` alone does the whole job.
+const argv = process.argv.slice(2);
+const [cmd, ...rest] = !argv.length || (argv[0].startsWith('--') && argv[0] !== '--help') ? ['export', ...argv] : argv;
 const run = { export: cmdExport, validate: cmdValidate, verify: cmdVerify, report: cmdReport, selftest: cmdSelftest }[cmd];
 if (!run) {
   console.log(`Usage:
-  node session-export.mjs export   [--project <dir>] [--from <file|dir>]... [--out sessions]
+  node session-export.mjs                    export every session of this repo into sessions/ and validate it
+  node session-export.mjs [export] [--project <dir>|none] [--from <file|dir>]... [--out <dir>]
                                    [--via <converter script>] [--tool <name>] [--redact-file <file>] [--note <text>] [--max-tool-chars 4000]
   node session-export.mjs validate [sessions]
   node session-export.mjs verify   [sessions] --raw <original log>... [--redact-file <file>]
   node session-export.mjs report   [sessions] [--repo <git dir>] [--margin-min 10]   (for reviewers)
   node session-export.mjs selftest`);
-  process.exit(cmd ? 1 : 0);
+  process.exit(cmd === '--help' ? 0 : 1);
 }
 run(args(rest));
